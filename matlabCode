@@ -1,0 +1,192 @@
+clear; clc; close all;
+
+%% ========== STEP 1: Choose Dataset ==========
+% 1 = Synthetic Data
+% 2 = Real ECG Data (NSR vs AFIB)
+
+choice = 1;   % ← Change this to 1 or 2
+
+%% ========== STEP 2: Load Data ==========
+
+if choice == 1
+    fprintf('Loading Synthetic Data...\n\n');
+
+    fs = 1000;
+    t = 0:1/fs:1-1/fs;
+
+    signals = [];
+    labels  = [];
+
+    % Class 1: Low Frequency
+    for i = 1:120
+        f = 5 + 10*rand;
+        sig = sin(2*pi*f*t) + 0.2*randn(size(t));
+        signals = [signals; sig];
+        labels  = [labels; 1];
+    end
+
+    % Class 2: High Frequency
+    for i = 1:120
+        f = 40 + 20*rand;
+        sig = sin(2*pi*f*t) + 0.2*randn(size(t));
+        signals = [signals; sig];
+        labels  = [labels; 2];
+    end
+
+    class1Name  = 'Low Frequency (5-15 Hz)';
+    class2Name  = 'High Frequency (40-60 Hz)';
+    datasetName = 'Synthetic Signals';
+
+else
+    fprintf('Loading Real ECG Data...\n\n');
+
+    % Unzip only once (comment out after first run)
+    unzip('ECG signals (1000 fragments).zip');
+
+    nsrFiles  = dir('MLII/1 NSR/*.mat');
+    afibFiles = dir('MLII/4 AFIB/*.mat');
+
+    signals = [];
+    labels  = [];
+
+    % Class 1: NSR (Normal)
+    for i = 1:length(nsrFiles)
+        data = load(fullfile(nsrFiles(i).folder, nsrFiles(i).name));
+        signals = [signals; double(data.val)];
+        labels  = [labels; 1];
+    end
+
+    % Class 2: AFIB
+    for i = 1:length(afibFiles)
+        data = load(fullfile(afibFiles(i).folder, afibFiles(i).name));
+        signals = [signals; double(data.val)];
+        labels  = [labels; 2];
+    end
+
+    fs = 360;
+    class1Name  = 'NSR (Normal Sinus Rhythm)';
+    class2Name  = 'AFIB (Atrial Fibrillation)';
+    datasetName = 'Real ECG Data';
+end
+
+fprintf('Total signals loaded: %d\n\n', size(signals,1));
+
+%% ========== Display Class Information ==========
+fprintf('================ CLASS INFORMATION ================\n');
+fprintf('Dataset Used     : %s\n', datasetName);
+fprintf('Class 1          : %s\n', class1Name);
+fprintf('Class 2          : %s\n', class2Name);
+fprintf('Number of Class 1 signals : %d\n', sum(labels == 1));
+fprintf('Number of Class 2 signals : %d\n', sum(labels == 2));
+fprintf('Total signals             : %d\n', length(labels));
+fprintf('==================================================\n\n');
+
+%% ========== STEP 3: Feature Extraction ==========
+fprintf('Extracting Features...\n');
+
+features = zeros(size(signals,1), 9);
+
+for i = 1:size(signals,1)
+    sig = signals(i,:);
+    
+    % Time Domain Features
+    features(i,1) = mean(sig);
+    features(i,2) = rms(sig);
+    features(i,3) = var(sig);
+    features(i,4) = std(sig);
+    features(i,5) = skewness(sig);
+    features(i,6) = kurtosis(sig);
+    features(i,7) = sum(abs(diff(sig > mean(sig)))) / length(sig);
+    
+    % Frequency Domain Features
+    N = length(sig);
+    Y = abs(fft(sig));
+    Y = Y(1:floor(N/2));
+    freq = (0:floor(N/2)-1) * fs / N;
+    
+    [~, idx] = max(Y);
+    features(i,8) = freq(idx);      % Dominant Frequency
+    features(i,9) = sum(Y.^2);      % Spectral Energy
+end
+
+%% ========== STEP 4: Data Preparation ==========
+labels = categorical(labels);
+features = normalize(features);     % Normalize features
+features = fillmissing(features, 'constant', 0);
+
+
+
+% Split data into Training (70%) and Testing (30%)
+cv = cvpartition(labels, 'HoldOut', 0.3);
+XTrain = features(training(cv), :);
+YTrain = labels(training(cv));
+XTest  = features(test(cv), :);
+YTest  = labels(test(cv));
+
+%% ========== STEP 5: Train Models ==========
+fprintf('Training Models...\n');
+
+% 1. k-NN
+knnModel = fitcknn(XTrain, YTrain, 'NumNeighbors', 5);
+knnPred  = predict(knnModel, XTest);
+knnAcc   = sum(knnPred == YTest) / numel(YTest) * 100;
+
+% 2. Decision Tree
+treeModel = fitctree(XTrain, YTrain);
+treePred  = predict(treeModel, XTest);
+treeAcc   = sum(treePred == YTest) / numel(YTest) * 100;
+
+% 3. SVM
+svmModel = fitcsvm(XTrain, YTrain, 'KernelFunction', 'rbf');
+svmPred  = predict(svmModel, XTest);
+svmAcc   = sum(svmPred == YTest) / numel(YTest) * 100;
+
+% 4. Random Forest
+rfModel = fitcensemble(XTrain, YTrain, 'Method', 'Bag', 'NumLearningCycles', 50);
+rfPred  = predict(rfModel, XTest);
+rfAcc   = sum(rfPred == YTest) / numel(YTest) * 100;
+
+%% ========== STEP 6: Display Results ==========
+fprintf('\n========== RESULTS (%s) ==========\n', datasetName);
+fprintf('k-NN Accuracy           : %.2f %%\n', knnAcc);
+fprintf('Decision Tree Accuracy  : %.2f %%\n', treeAcc);
+fprintf('SVM Accuracy            : %.2f %%\n', svmAcc);
+fprintf('Random Forest Accuracy  : %.2f %%\n', rfAcc);
+fprintf('==============================================\n');
+
+%% ========== STEP 7: Graphs ==========
+
+% Graph 1: Confusion Matrices
+figure('Name','Confusion Matrices','Position',[100 100 1000 700]);
+
+subplot(2,2,1)
+confusionchart(YTest, knnPred);
+title(sprintf('k-NN (%.1f%%)', knnAcc));
+
+subplot(2,2,2)
+confusionchart(YTest, treePred);
+title(sprintf('Decision Tree (%.1f%%)', treeAcc));
+
+subplot(2,2,3)
+confusionchart(YTest, svmPred);
+title(sprintf('SVM (%.1f%%)', svmAcc));
+
+subplot(2,2,4)
+confusionchart(YTest, rfPred);
+title(sprintf('Random Forest (%.1f%%)', rfAcc));
+
+% Graph 2: Accuracy Comparison Bar Graph
+figure('Name','Accuracy Comparison');
+accuracies = [knnAcc, treeAcc, svmAcc, rfAcc];
+bar(accuracies, 'FaceColor', [0.2 0.6 0.9]);
+set(gca, 'XTickLabel', {'k-NN','Decision Tree','SVM','Random Forest'});
+ylabel('Accuracy (%)');
+title(['Model Comparison - ' datasetName]);
+ylim([0 105]);
+grid on;
+
+% Show accuracy values on top of bars
+for i = 1:4
+    text(i, accuracies(i)+2, sprintf('%.1f%%', accuracies(i)), ...
+        'HorizontalAlignment', 'center', 'FontWeight', 'bold');
+end
